@@ -10,3 +10,6 @@ __pycache__/
 
 # Log files
 logs/*.log
+
+# Generated data quality reports
+reports/*.json

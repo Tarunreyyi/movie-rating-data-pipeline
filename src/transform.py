@@ -1,160 +1,131 @@
+"""Data cleaning and validation transformations for movies and ratings."""
 
 import logging
+from pathlib import Path
+import sys
+
 import pandas as pd
+
+_PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
+if __package__ in (None, "") and _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
+
+from src.config import DEFAULT_PIPELINE_CONFIG, PipelineConfig, setup_logging
 
 logger = logging.getLogger(__name__)
 
+REQUIRED_MOVIE_COLUMNS: tuple[str, ...] = ("movieId", "title", "genres")
+REQUIRED_RATING_COLUMNS: tuple[str, ...] = ("userId", "movieId", "rating", "timestamp")
 
-def transform_data(movies_df, ratings_df):
-    """Clean and validate movie and rating datasets."""
 
-    logger.info("Starting data transformation...")
+def validate_required_columns(
+    dataframe: pd.DataFrame,
+    required_columns: tuple[str, ...],
+    dataset_name: str,
+) -> None:
+    """Ensure a DataFrame contains all expected source columns."""
+    missing = [col for col in required_columns if col not in dataframe.columns]
+    if missing:
+        raise ValueError(
+            f"{dataset_name} DataFrame is missing required columns: {', '.join(missing)}"
+        )
 
-    # Keep track of original record counts
-    original_movies_count = len(movies_df)
-    original_ratings_count = len(ratings_df)
 
-    # Work on copies to preserve extracted data
-    movies = movies_df.copy()
-    ratings = ratings_df.copy()
-
-    # ------------------------------------------------
-    # 1. TRANSFORM MOVIES
-    # ------------------------------------------------
-
+def transform_movies(
+    movies_df: pd.DataFrame,
+    default_genres: str = DEFAULT_PIPELINE_CONFIG.default_genres,
+) -> pd.DataFrame:
+    """Clean and validate the movies dataset."""
+    validate_required_columns(movies_df, REQUIRED_MOVIE_COLUMNS, "Movies")
     logger.info("Transforming movies dataset...")
 
-    # Remove records with missing required columns
-    missing_movie_id = movies["movieId"].isna().sum()
-    missing_title = movies["title"].isna().sum()
+    movies = movies_df.copy()
 
+    missing_movie_id = int(movies["movieId"].isna().sum())
+    missing_title = int(movies["title"].isna().sum())
     movies = movies.dropna(subset=["movieId", "title"])
 
-    # Clean unnecessary whitespace
-    movies["title"] = movies["title"].astype(str).str.strip()
-    movies["genres"] = movies["genres"].fillna("(no genres listed)")
-    movies["genres"] = movies["genres"].astype(str).str.strip()
+    movies["movieId"] = pd.to_numeric(movies["movieId"], errors="coerce")
+    conversion_errors = int(movies["movieId"].isna().sum())
+    movies = movies.dropna(subset=["movieId"])
 
-    # Remove empty titles
-    empty_titles = (movies["title"] == "").sum()
+    movies["title"] = movies["title"].astype(str).str.strip()
+    movies["genres"] = movies["genres"].fillna(default_genres).astype(str).str.strip()
+
+    empty_titles = int((movies["title"] == "").sum())
     movies = movies[movies["title"] != ""]
 
-    # Remove duplicate movie IDs
-    duplicate_movies = movies.duplicated(subset=["movieId"]).sum()
-    movies = movies.drop_duplicates(subset=["movieId"], keep="first")
-
-    # Validate movie IDs
-    invalid_movie_ids = (
-        (movies["movieId"] <= 0) |
-        (movies["movieId"] % 1 != 0)
-    ).sum()
-
-    movies = movies[
-        (movies["movieId"] > 0) &
-        (movies["movieId"] % 1 == 0)
-    ]
+    invalid_id_mask = (movies["movieId"] <= 0) | (movies["movieId"] % 1 != 0)
+    invalid_movie_ids = int(invalid_id_mask.sum())
+    movies = movies[~invalid_id_mask]
 
     movies["movieId"] = movies["movieId"].astype("int64")
 
+    duplicate_movies = int(movies.duplicated(subset=["movieId"]).sum())
+    movies = movies.drop_duplicates(subset=["movieId"], keep="first")
+
     logger.info(
-        "Movies removed: missing IDs=%s, missing titles=%s, "
-        "empty titles=%s, duplicate IDs=%s, invalid IDs=%s",
+        "Movies removed: missing IDs=%s, missing titles=%s, conversion errors=%s, "
+        "empty titles=%s, invalid IDs=%s, duplicate IDs=%s",
         missing_movie_id,
         missing_title,
+        conversion_errors,
         empty_titles,
+        invalid_movie_ids,
         duplicate_movies,
-        invalid_movie_ids
     )
+    return movies
 
-    # ------------------------------------------------
-    # 2. TRANSFORM RATINGS
-    # ------------------------------------------------
 
+def transform_ratings(
+    ratings_df: pd.DataFrame,
+    valid_movie_ids: set[int],
+    min_rating: float = DEFAULT_PIPELINE_CONFIG.min_rating,
+    max_rating: float = DEFAULT_PIPELINE_CONFIG.max_rating,
+) -> pd.DataFrame:
+    """Clean, validate, and enforce movie referential integrity on ratings."""
+    validate_required_columns(ratings_df, REQUIRED_RATING_COLUMNS, "Ratings")
     logger.info("Transforming ratings dataset...")
 
-    # Remove records with missing required values
-    required_columns = [
-        "userId",
-        "movieId",
-        "rating",
-        "timestamp"
-    ]
+    ratings = ratings_df.copy()
+    required_cols = list(REQUIRED_RATING_COLUMNS)
 
-    missing_ratings = ratings[required_columns].isna().any(axis=1).sum()
-    ratings = ratings.dropna(subset=required_columns)
+    missing_ratings = int(ratings[required_cols].isna().any(axis=1).sum())
+    ratings = ratings.dropna(subset=required_cols)
 
-    # Convert numeric fields safely
-    for column in ["userId", "movieId", "rating", "timestamp"]:
-        ratings[column] = pd.to_numeric(
-            ratings[column],
-            errors="coerce"
-        )
+    for column in required_cols:
+        ratings[column] = pd.to_numeric(ratings[column], errors="coerce")
 
-    # Remove values that could not be converted
-    conversion_errors = ratings[required_columns].isna().any(axis=1).sum()
-    ratings = ratings.dropna(subset=required_columns)
+    conversion_errors = int(ratings[required_cols].isna().any(axis=1).sum())
+    ratings = ratings.dropna(subset=required_cols)
 
-    # Validate IDs
-    invalid_ids = (
-        (ratings["userId"] <= 0) |
-        (ratings["movieId"] <= 0) |
-        (ratings["userId"] % 1 != 0) |
-        (ratings["movieId"] % 1 != 0)
-    ).sum()
+    invalid_id_mask = (
+        (ratings["userId"] <= 0)
+        | (ratings["movieId"] <= 0)
+        | (ratings["userId"] % 1 != 0)
+        | (ratings["movieId"] % 1 != 0)
+    )
+    invalid_ids = int(invalid_id_mask.sum())
+    ratings = ratings[~invalid_id_mask]
 
-    ratings = ratings[
-        (ratings["userId"] > 0) &
-        (ratings["movieId"] > 0) &
-        (ratings["userId"] % 1 == 0) &
-        (ratings["movieId"] % 1 == 0)
-    ]
+    invalid_rating_mask = (ratings["rating"] < min_rating) | (ratings["rating"] > max_rating)
+    invalid_ratings = int(invalid_rating_mask.sum())
+    ratings = ratings[~invalid_rating_mask]
 
-    # Validate rating range
-    invalid_ratings = (
-        (ratings["rating"] < 0.5) |
-        (ratings["rating"] > 5.0)
-    ).sum()
+    invalid_timestamp_mask = (ratings["timestamp"] <= 0) | (ratings["timestamp"] % 1 != 0)
+    invalid_timestamps = int(invalid_timestamp_mask.sum())
+    ratings = ratings[~invalid_timestamp_mask]
 
-    ratings = ratings[
-        (ratings["rating"] >= 0.5) &
-        (ratings["rating"] <= 5.0)
-    ]
-
-    # Validate timestamps are integers
-    invalid_timestamps = (
-        (ratings["timestamp"] % 1 != 0)
-    ).sum()
-
-    ratings = ratings[
-        ratings["timestamp"] % 1 == 0
-    ]
-
-    # Remove duplicate rating records
-    duplicate_ratings = ratings.duplicated().sum()
+    duplicate_ratings = int(ratings.duplicated().sum())
     ratings = ratings.drop_duplicates()
 
-    # Convert IDs and timestamps to integer types
     ratings["userId"] = ratings["userId"].astype("int64")
     ratings["movieId"] = ratings["movieId"].astype("int64")
     ratings["timestamp"] = ratings["timestamp"].astype("int64")
 
-    # Keep only ratings referencing existing movies
-    valid_movie_ids = set(movies["movieId"])
-
-    orphan_ratings = (
-        ~ratings["movieId"].isin(valid_movie_ids)
-    ).sum()
-
-    ratings = ratings[
-        ratings["movieId"].isin(valid_movie_ids)
-    ]
-
-    # ------------------------------------------------
-    # 3. FINAL VALIDATION SUMMARY
-    # ------------------------------------------------
-
-    removed_movies = original_movies_count - len(movies)
-    removed_ratings = original_ratings_count - len(ratings)
+    orphan_mask = ~ratings["movieId"].isin(valid_movie_ids)
+    orphan_ratings = int(orphan_mask.sum())
+    ratings = ratings[~orphan_mask]
 
     logger.info(
         "Rating removal details: missing=%s, conversion errors=%s, "
@@ -166,36 +137,45 @@ def transform_data(movies_df, ratings_df):
         invalid_ratings,
         invalid_timestamps,
         duplicate_ratings,
-        orphan_ratings
+        orphan_ratings,
+    )
+    return ratings
+
+
+def transform_data(
+    movies_df: pd.DataFrame,
+    ratings_df: pd.DataFrame,
+    config: PipelineConfig = DEFAULT_PIPELINE_CONFIG,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Clean and validate movie and rating datasets."""
+    logger.info("Starting data transformation...")
+
+    original_movies_count = len(movies_df)
+    original_ratings_count = len(ratings_df)
+
+    movies = transform_movies(movies_df, default_genres=config.default_genres)
+    valid_movie_ids = set(movies["movieId"])
+    ratings = transform_ratings(
+        ratings_df,
+        valid_movie_ids=valid_movie_ids,
+        min_rating=config.min_rating,
+        max_rating=config.max_rating,
     )
 
     logger.info("Movies before transformation: %s", original_movies_count)
     logger.info("Movies after transformation: %s", len(movies))
+    logger.info("Movies removed: %s", original_movies_count - len(movies))
     logger.info("Ratings before transformation: %s", original_ratings_count)
     logger.info("Ratings after transformation: %s", len(ratings))
-
-    print("\n--- TRANSFORMATION SUMMARY ---")
-    print(f"Movies before: {original_movies_count}")
-    print(f"Movies after: {len(movies)}")
-    print(f"Movies removed: {removed_movies}")
-    print()
-    print(f"Ratings before: {original_ratings_count}")
-    print(f"Ratings after: {len(ratings)}")
-    print(f"Ratings removed: {removed_ratings}")
-    print()
-    print("Transformation completed successfully.")
+    logger.info("Ratings removed: %s", original_ratings_count - len(ratings))
+    logger.info("Data transformation completed successfully.")
 
     return movies, ratings
 
 
 if __name__ == "__main__":
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s - %(levelname)s - %(message)s"
-    )
+    setup_logging()
+    from src.extract import extract_data
 
-    from extract import extract_data
-
-    movies_df, ratings_df = extract_data()
-
-    transform_data(movies_df, ratings_df)
+    extracted_movies, extracted_ratings = extract_data()
+    transform_data(extracted_movies, extracted_ratings)

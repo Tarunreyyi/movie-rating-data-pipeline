@@ -1,49 +1,60 @@
+"""CSV extraction functions for MovieLens movie and rating datasets."""
 
 import logging
 from pathlib import Path
+import sys
 
 import pandas as pd
 
-# Project root directory
-BASE_DIR = Path(__file__).resolve().parent.parent
+_PROJECT_ROOT = str(Path(__file__).resolve().parent.parent)
+if __package__ in (None, "") and _PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, _PROJECT_ROOT)
 
-# Dataset paths
-MOVIES_FILE = BASE_DIR / "data" / "movies.csv"
-RATINGS_FILE = BASE_DIR / "data" / "ratings.csv"
+from src.config import DEFAULT_PIPELINE_CONFIG, PipelineConfig, setup_logging
 
 logger = logging.getLogger(__name__)
 
 
-def extract_data():
-    """Extract movie and rating data from CSV files."""
+def extract_csv(file_path: Path, dataset_name: str) -> pd.DataFrame:
+    """Read and validate a single CSV dataset from disk."""
+    if not file_path.exists():
+        raise FileNotFoundError(f"{dataset_name} file not found: {file_path}")
 
+    try:
+        dataframe = pd.read_csv(file_path)
+    except pd.errors.EmptyDataError as exc:
+        raise ValueError(f"{dataset_name} CSV file is empty: {file_path}") from exc
+
+    if dataframe.empty:
+        logger.warning("%s dataset contains 0 data rows: %s", dataset_name, file_path)
+
+    logger.info(
+        "%s extracted: %s rows, %s columns",
+        dataset_name,
+        dataframe.shape[0],
+        dataframe.shape[1],
+    )
+    return dataframe
+
+
+def extract_data(
+    movies_file: Path | None = None,
+    ratings_file: Path | None = None,
+    config: PipelineConfig = DEFAULT_PIPELINE_CONFIG,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Extract movie and rating data from CSV files."""
     logger.info("Starting data extraction...")
 
-    if not MOVIES_FILE.exists():
-        raise FileNotFoundError(f"Movies file not found: {MOVIES_FILE}")
+    movies_path = movies_file or config.movies_file
+    ratings_path = ratings_file or config.ratings_file
 
-    if not RATINGS_FILE.exists():
-        raise FileNotFoundError(f"Ratings file not found: {RATINGS_FILE}")
-
-    movies_df = pd.read_csv(MOVIES_FILE)
-    ratings_df = pd.read_csv(RATINGS_FILE)
-
-    logger.info("Movies extracted: %s rows", len(movies_df))
-    logger.info("Ratings extracted: %s rows", len(ratings_df))
-
-    print("\n--- EXTRACTION SUMMARY ---")
-    print(f"Movies: {movies_df.shape[0]} rows, {movies_df.shape[1]} columns")
-    print(f"Ratings: {ratings_df.shape[0]} rows, {ratings_df.shape[1]} columns")
+    movies_df = extract_csv(movies_path, "Movies")
+    ratings_df = extract_csv(ratings_path, "Ratings")
 
     logger.info("Data extraction completed successfully.")
-
     return movies_df, ratings_df
 
 
 if __name__ == "__main__":
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s - %(levelname)s - %(message)s"
-    )
-
+    setup_logging()
     extract_data()
