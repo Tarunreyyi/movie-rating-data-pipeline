@@ -16,6 +16,8 @@ The project also includes SQL analytical queries to generate insights about movi
 - SQLAlchemy
 - Psycopg2
 - Python-dotenv
+- Pytest
+- Docker & Docker Compose
 - Git
 
 ## Dataset
@@ -37,21 +39,43 @@ movie-rating-data-pipeline/
 │   └── ratings.csv
 │
 ├── src/
+│   ├── __init__.py
+│   ├── config.py
+│   ├── create_tables.py
+│   ├── data_quality.py
+│   ├── db_connection.py
 │   ├── extract.py
 │   ├── transform.py
 │   ├── load.py
-│   ├── db_connection.py
 │   └── main.py
 │
+├── tests/
+│   ├── conftest.py
+│   ├── test_config.py
+│   ├── test_data_quality.py
+│   ├── test_docker_config.py
+│   ├── test_extract.py
+│   ├── test_load.py
+│   ├── test_pipeline.py
+│   └── test_transform.py
+│
 ├── sql/
+│   ├── create_tables.sql
 │   └── analysis.sql
 │
 ├── logs/
+├── reports/
 │
+├── .dockerignore
 ├── .env
+├── .env.example
 ├── .gitignore
+├── Dockerfile
+├── docker-compose.yml
+├── pytest.ini
 ├── README.md
-└── requirements.txt
+├── requirements.txt
+└── requirements-dev.txt
 ```
 
 ## Pipeline Workflow
@@ -146,6 +170,63 @@ Never commit your `.env` file or share database credentials.
 
 ```bash
 python src/main.py
+# or as a module:
+python -m src.main
+```
+
+## Docker Setup & Execution
+
+Containerizing the pipeline lets you run both the Python ETL job and an isolated PostgreSQL 16 database with a single command.
+
+### How Your Local Database Stays Untouched
+
+- **Isolated Volume**: Docker stores its database files in a dedicated named volume (`movie_rating_postgres_data`), completely separate from your local PostgreSQL data directory.
+- **Separate Host Port**: The Docker PostgreSQL service maps host port `5433` (configurable via `DOCKER_DB_PORT`) to container port `5432`, so it does not conflict with local PostgreSQL on `5432`.
+- **No Baked Secrets**: `.dockerignore` excludes `.env`. Credentials are injected only at container runtime via `env_file: .env`, while `DB_HOST` is overridden inside the container network to `postgres`.
+- **Automatic Schema Initialization**: On first boot of the fresh Docker volume, `./sql/create_tables.sql` is mounted read-only into `/docker-entrypoint-initdb.d/01_create_tables.sql` to create `movies` and `ratings`.
+
+### Prerequisites
+
+1. Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) (includes Docker Compose v2).
+2. Ensure `.env` exists in the project root (copy `.env.example` if starting fresh).
+
+### Build and Run
+
+```bash
+# Build the pipeline image and start PostgreSQL + ETL pipeline
+docker compose up --build
+```
+
+Docker waits until the `postgres` healthcheck (`pg_isready`) reports healthy before starting `pipeline`. Logs and the JSON data-quality report are written directly to `./logs/pipeline.log` and `./reports/data_quality_report.json`.
+
+### Verify Rerun Idempotency & Data
+
+```bash
+# Re-run the pipeline container against the same Docker volume (should insert 0 duplicates)
+docker compose run --rm pipeline
+
+# Inspect row counts inside the Docker PostgreSQL container
+docker compose exec postgres psql -U postgres -d movie_rating_db -c "SELECT COUNT(*) AS movies FROM movies;"
+docker compose exec postgres psql -U postgres -d movie_rating_db -c "SELECT COUNT(*) AS ratings FROM ratings;"
+```
+
+### Stop and Cleanup
+
+```bash
+# Stop containers while keeping the Docker PostgreSQL volume intact
+docker compose down
+
+# WARNING: Only run with -v if you explicitly want to delete the isolated Docker database volume
+# docker compose down -v
+```
+
+## Automated Testing
+
+Run the isolated `pytest` suite (uses mocked database connections and never touches live PostgreSQL):
+
+```bash
+pip install -r requirements-dev.txt
+pytest
 ```
 
 ## Logging
@@ -172,11 +253,9 @@ The following checks have been performed:
 
 ## Future Enhancements
 
-- Automate pipeline execution.
-- Implement Airflow orchestration.
-- Add automated data quality tests.
+- Automate pipeline execution and CI/CD with GitHub Actions.
+- Implement Apache Airflow orchestration.
 - Build a dashboard using Power BI.
-- Containerize the pipeline using Docker.
 
 ## Author
 
