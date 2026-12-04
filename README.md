@@ -2,370 +2,313 @@
 
 [![Movie Rating Data Pipeline CI](https://github.com/Tarunreyyi/movie-rating-data-pipeline/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Tarunreyyi/movie-rating-data-pipeline/actions/workflows/ci.yml)
 
-## Project Overview
+An end-to-end, containerized Data Engineering pipeline that extracts, validates, transforms, and idempotently loads the MovieLens dataset (`9,742` movies and `100,836` ratings) into PostgreSQL—complete with automated `pytest` testing, JSON data quality & execution reporting, transient database retries, Apache Airflow orchestration, and GitHub Actions CI/CD.
 
-This project is an end-to-end data engineering pipeline built using Python and PostgreSQL.
+---
 
-It processes the MovieLens dataset by extracting movie and rating information from CSV files, transforming and validating the data, and loading the cleaned data into a PostgreSQL database.
+## Problem Statement
 
-The project also includes SQL analytical queries to generate insights about movies and user ratings.
+Raw CSV exports commonly contain missing values, whitespace inconsistencies, out-of-range ratings, invalid timestamps, duplicate rows, and orphan foreign-key references. Loading them directly into a relational database risks corrupting analytics or creating duplicate rows when jobs rerun.
 
-## Technologies Used
+This pipeline solves those challenges by:
+- Enforcing pre- and post-transformation data quality gates before opening a database transaction.
+- Loading data through temporary PostgreSQL staging tables inside a single atomic transaction with idempotent deduplication (`0` duplicates on sequential reruns).
+- Recording step-level timings, skipped counts, and sanitized failure reports on every run.
+- Isolating execution across Docker containers, Apache Airflow, and GitHub Actions without touching your local PostgreSQL database.
 
-- Python 3
-- Pandas
-- PostgreSQL
-- SQLAlchemy
-- Psycopg2
-- Python-dotenv
-- Pytest
-- Docker & Docker Compose
-- Apache Airflow (2.10.4 on Python 3.12)
-- Git & GitHub Actions
+---
+
+## Key Features
+
+- **Modular Python ETL**: Clean separation of configuration, extraction, validation, transformation, loading, observability, and orchestration ([`src/`](src/)).
+- **Idempotent PostgreSQL Loading**: Transactional `TEMP TABLE ... ON COMMIT DROP` staging with `ON CONFLICT (movie_id) DO NOTHING` and `WHERE NOT EXISTS (...)` deduplication.
+- **Data Quality Gate & JSON Reporting**: Distinguishes blocking schema/empty errors from recoverable row-level warnings and exports [`reports/data_quality_report.json`](docs/architecture.md#5-retries-failure-handling--data-quality-rules).
+- **Observability & Safe DB Retries**: Measures `time.perf_counter()` durations per stage, tracks `inserted` vs. `skipped` counts accurately, retries only genuine transient DB connectivity errors with exponential backoff, and exports `reports/pipeline_execution_report.json` on both success and failure.
+- **Dockerized Isolation**: Runs an isolated PostgreSQL 16 service (`movie_rating_postgres_data` volume, host port `5433`) alongside the standalone Python `3.14` pipeline container.
+- **Apache Airflow Orchestration**: Orchestrates the 5 pipeline stages (`extract >> pre_validate >> transform >> post_validate >> load`) via [`dags/movie_rating_pipeline_dag.py`](dags/movie_rating_pipeline_dag.py) on `apache/airflow:2.10.4-python3.12` using shared staging files and an isolated Airflow metadata database.
+- **Automated Testing & CI/CD**: `77` isolated `pytest` tests (mocked DB connections; never touches live PostgreSQL) validated automatically on GitHub Actions (`push`/`pull_request` to `master`, plus manual `workflow_dispatch`).
+
+---
+
+## Architecture Overview
+
+See [docs/architecture.md](docs/architecture.md) for detailed system, ETL flow, and Airflow task dependency diagrams.
+
+```mermaid
+flowchart LR
+    CSV["MovieLens CSVs (movies + ratings)"] --> EXT["Extract"]
+    EXT --> PRE["Pre-Validate (Data Quality)"]
+    PRE --> TRN["Transform & Clean"]
+    TRN --> POST["Post-Validate"]
+    POST --> LOD["Transactional Load + Retries"]
+    LOD --> PG[("PostgreSQL 16 (movies & ratings)")]
+    LOD --> RPT["JSON Quality & Execution Reports"]
+    AF["Apache Airflow 2.10.4 (5-Task DAG)"] -.->|"Orchestrates via src/pipeline_tasks.py"| EXT
+    CI["GitHub Actions (pytest + Compose check)"] -.->|"Validates on push / PR"| EXT
+```
+
+---
+
+## Technology Stack
+
+| Technology | Purpose |
+|---|---|
+| **Python 3.14 / 3.12** | Core ETL language (`3.14` app & CI; `3.12` inside official Airflow container) |
+| **Pandas** | CSV extraction, vectorized cleaning, deduplication, and validation |
+| **PostgreSQL 16** | Relational storage with PK/FK constraints and analytical SQL queries |
+| **SQLAlchemy & Psycopg2** | Connection factory, `engine.begin()` transactions, and batch staging |
+| **python-dotenv** | Runtime environment variable loading without hardcoding credentials |
+| **pytest** | Isolated unit and integration test suite (`77` tests) |
+| **Docker & Docker Compose** | Reproducible containers, health checks, and isolated database volumes |
+| **Apache Airflow 2.10.4** | Scheduled and manual DAG orchestration (`LocalExecutor`) |
+| **GitHub Actions** | Automated syntax, `pytest`, and Docker Compose validation |
+
+---
 
 ## Dataset
 
 Source: [MovieLens Latest Small Dataset](https://grouplens.org/datasets/movielens/latest/)
 
-| Dataset | Records |
-|---|---:|
-| Movies | 9,742 |
-| Ratings | 100,836 |
+| Dataset | Records | Columns |
+|---|---:|---|
+| [data/movies.csv](data/movies.csv) | 9,742 | `movieId`, `title`, `genres` |
+| [data/ratings.csv](data/ratings.csv) | 100,836 | `userId`, `movieId`, `rating`, `timestamp` |
+
+---
 
 ## Project Structure
 
 ```text
 movie-rating-data-pipeline/
 │
-├── .github/
-│   └── workflows/
-│       └── ci.yml
-│
-├── data/
-│   ├── movies.csv
-│   └── ratings.csv
-│
+├── .github/workflows/ci.yml           # GitHub Actions CI workflow
 ├── dags/
-│   └── movie_rating_pipeline_dag.py
-│
+│   └── movie_rating_pipeline_dag.py   # Airflow DAG orchestrating the 5 ETL stages
+├── data/
+│   ├── movies.csv                     # Source MovieLens movies dataset
+│   └── ratings.csv                    # Source MovieLens ratings dataset
 ├── docs/
-│   └── incremental_loading_strategy.md
-│
-├── src/
-│   ├── __init__.py
-│   ├── config.py
-│   ├── create_tables.py
-│   ├── data_quality.py
-│   ├── db_connection.py
-│   ├── extract.py
-│   ├── load.py
-│   ├── main.py
-│   ├── observability.py
-│   ├── pipeline_tasks.py
-│   └── transform.py
-│
-├── tests/
-│   ├── conftest.py
-│   ├── test_airflow_dag.py
-│   ├── test_ci_workflow.py
-│   ├── test_config.py
-│   ├── test_data_quality.py
-│   ├── test_docker_config.py
-│   ├── test_extract.py
-│   ├── test_load.py
-│   ├── test_observability.py
-│   ├── test_pipeline.py
-│   └── test_transform.py
-│
+│   ├── architecture.md                # Mermaid diagrams & system design documentation
+│   └── incremental_loading_strategy.md # Proposed future incremental loading design
+├── logs/                              # Standalone pipeline logs (logs/*.log gitignored)
+├── reports/                           # Generated JSON quality & execution reports (gitignored)
 ├── sql/
-│   ├── create_tables.sql
-│   └── analysis.sql
-│
-├── logs/
-├── reports/
-│
-├── .dockerignore
-├── .env
-├── .env.example
-├── .gitignore
-├── Dockerfile
-├── docker-compose.yml
-├── pytest.ini
-├── README.md
-├── requirements.txt
-└── requirements-dev.txt
+│   ├── create_tables.sql              # PostgreSQL DDL for movies and ratings
+│   └── analysis.sql                   # Six analytical PostgreSQL queries
+├── src/
+│   ├── __init__.py                    # Package marker
+│   ├── config.py                      # Config dataclasses, retry settings, and logging
+│   ├── create_tables.py               # Standalone table initialization script
+│   ├── data_quality.py                # Reusable validation checks and quality report
+│   ├── db_connection.py               # Lazy SQLAlchemy engine factory & connectivity check
+│   ├── extract.py                     # CSV extraction and empty/missing checks
+│   ├── load.py                        # Staging-table transactional load & transient retries
+│   ├── main.py                        # Standalone pipeline entrypoint & step timings
+│   ├── observability.py               # Credential sanitization & execution report exporter
+│   ├── pipeline_tasks.py              # Airflow task wrappers using shared staging files
+│   └── transform.py                   # Cleaning, normalization, and orphan filtering
+├── staging/                           # Shared per-run CSV staging for Airflow tasks (gitignored)
+├── tests/                             # 77 isolated pytest tests
+├── .dockerignore                      # Excludes .env, venv, caches, tests, and outputs
+├── .env.example                       # Environment variable template (no real secrets)
+├── .gitignore                         # Ignores .env, venv, logs, reports, staging, caches
+├── Dockerfile                         # Python 3.14-slim image for standalone pipeline
+├── docker-compose.yml                 # App Postgres, pipeline, Airflow Postgres, webserver, scheduler
+├── pytest.ini                         # Pytest configuration
+├── requirements.txt                   # Production dependencies
+└── requirements-dev.txt               # Testing dependencies (-r requirements.txt + pytest)
 ```
 
-## Pipeline Workflow
+---
 
-### 1. Extraction
+## Prerequisites
 
-- Reads movies and ratings CSV files using Pandas.
-- Checks whether the source files exist.
-- Logs extraction activity and record counts.
+- **Local execution**: Python `3.14+`, Git (Windows Git Bash recommended), and a local PostgreSQL instance (optional if using Docker).
+- **Containerized / Airflow execution**: [Docker Desktop](https://www.docker.com/products/docker-desktop/) with Docker Compose v2.
 
-### 2. Transformation
+---
 
-- Handles missing values.
-- Removes duplicate records.
-- Validates movie IDs and user IDs.
-- Validates ratings between 0.5 and 5.0.
-- Removes ratings associated with nonexistent movies.
-- Preserves rating timestamps.
-
-### 3. Loading
-
-- Connects to PostgreSQL using SQLAlchemy.
-- Loads movies before ratings to maintain referential integrity.
-- Uses temporary staging tables and batch inserts.
-- Uses transactions for safer loading.
-- Prevents duplicate records during sequential pipeline reruns.
-
-### 4. SQL Analytics
-
-The project includes six analytical queries:
-
-1. Top 10 highest-rated movies with at least 50 ratings.
-2. Top 10 most-rated movies.
-3. Average rating by genre.
-4. Total ratings submitted by each user.
-5. Overall average movie rating.
-6. Top 10 most active users.
-
-## Database Details
-
-Database name: `movie_rating_db`
-
-Tables:
-
-- `movies`
-- `ratings`
-
-Expected record counts after loading:
-
-| Table | Records |
-|---|---:|
-| movies | 9,742 |
-| ratings | 100,836 |
-
-## Setup and Execution
-
-### 1. Clone the repository
+## Installation & Environment Setup (Windows Git Bash)
 
 ```bash
-git clone <your-github-repository-url>
+# 1. Clone the repository
+git clone https://github.com/Tarunreyyi/movie-rating-data-pipeline.git
 cd movie-rating-data-pipeline
-```
 
-### 2. Create a virtual environment
-
-```bash
+# 2. Create and activate a virtual environment
 python -m venv venv
 source venv/Scripts/activate
-```
 
-### 3. Install dependencies
-
-```bash
+# 3. Install runtime dependencies (or requirements-dev.txt to include pytest)
 pip install -r requirements.txt
+
+# 4. Create your local .env from the template only if it does not already exist (never overwrite an existing .env)
+[ -f .env ] || cp .env.example .env
 ```
 
-### 4. Configure environment variables
+Review [`.env.example`](.env.example) for required variables (`DB_USER`, `DB_PASSWORD`, `DB_HOST`, `DB_PORT`, `DB_NAME`) and optional Docker/Airflow overrides (`DOCKER_DB_PORT`, `AIRFLOW_DB_*`, `AIRFLOW_ADMIN_*`, `AIRFLOW_WEB_PORT`). Never commit `.env` or share credentials.
 
-Create a `.env` file in the project root:
+---
 
-```env
-DB_USER=your_postgres_username
-DB_PASSWORD=your_postgres_password
-DB_HOST=localhost
-DB_PORT=5432
-DB_NAME=movie_rating_db
-```
+## Local Execution (Standalone Python)
 
-Never commit your `.env` file or share database credentials.
-
-### 5. Run the pipeline
+When running locally against your local Windows PostgreSQL (`localhost:5432`):
 
 ```bash
+# First-time only: create `movies` and `ratings` tables if they do not exist yet
+python src/create_tables.py
+
+# Run the full ETL pipeline (both entrypoints are supported)
 python src/main.py
-# or as a module:
+# or
 python -m src.main
 ```
 
-## Docker Setup & Execution
+Logs are written to `logs/pipeline.log`, and JSON reports are exported to `reports/data_quality_report.json` and `reports/pipeline_execution_report.json`.
 
-Containerizing the pipeline lets you run both the Python ETL job and an isolated PostgreSQL 16 database with a single command.
+---
 
-### How Your Local Database Stays Untouched
+## Docker Execution (Isolated PostgreSQL)
 
-- **Isolated Volume**: Docker stores its database fil
+### Local vs. Docker PostgreSQL Isolation
 
-es in a dedicated named volume (`movie_rating_postgres_data`), completely separate from your local Windows PostgreSQL data directory.
-- **Separate Host Port**: The Docker PostgreSQL service maps host port `5433` (configurable via `DOCKER_DB_PORT`) to container port `5432`, so your local PostgreSQL instance on `localhost:5432` remains completely independent.
-- **No Baked Secrets**: `.dockerignore` excludes `.env`. Credentials are injected only at container runtime via `env_file: .env`, while `DB_HOST` is overridden inside the container network to `postgres`.
-- **Automatic Schema Initialization**: On first boot of the fresh Docker volume, `./sql/create_tables.sql` is mounted read-only into `/docker-entrypoint-initdb.d/01_create_tables.sql` to create `movies` and `ratings`.
+| Instance | Host Port | Volume / Storage | Notes |
+|---|---|---|---|
+| **Local Windows PostgreSQL** | `5432` | Local Windows PostgreSQL data dir | Completely untouched by Docker |
+| **Docker App PostgreSQL (`postgres`)** | `5433` (`DOCKER_DB_PORT`) | `movie_rating_postgres_data` | Initialized from [`sql/create_tables.sql`](sql/create_tables.sql) on first boot |
+| **Airflow Metadata DB (`airflow-postgres`)** | Internal only (`5432` inside Docker network) | `airflow_postgres_data` | Isolated from `movies` and `ratings` tables |
 
-### Prerequisites
+Inside Docker Compose, `.env` is excluded from the image build via [`.dockerignore`](.dockerignore) and injected at container runtime with `DB_HOST=postgres` and `DB_PORT=5432`, keeping your local `.env` (`DB_HOST=localhost`) unchanged.
 
-1. Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) (includes Docker Compose v2).
-2. Ensure `.env` exists in the project root (copy `.env.example` if starting fresh).
-
-### Build and Run
+### Build, Run, and Verify Idempotency
 
 ```bash
-# Build the pipeline image and start PostgreSQL + ETL pipeline
-docker compose up --build
-
-# Or run detached in the background:
-docker compose up -d --build
-```
-
-Docker waits until the `postgres` healthcheck (`pg_isready`) reports healthy before starting `pipeline`. Logs and the JSON data-quality report are written directly to `./logs/pipeline.log` and `./reports/data_quality_report.json`.
-
-### Verify Rerun Idempotency & Data
-
-```bash
-# Check container health and the isolated Docker volume
-docker compose ps -a
-docker volume ls
+# Build the pipeline image and start isolated PostgreSQL + pipeline
+docker compose up --build postgres pipeline
 
 # Re-run the pipeline container against the same Docker volume (inserts 0 duplicates)
 docker compose run --rm pipeline
 
-# Inspect row counts inside the Docker PostgreSQL container (replace user/db if customized in .env)
+# Verify row counts inside the Docker PostgreSQL container (adjust user/db if customized in .env)
 docker compose exec postgres psql -U postgres -d movie_rating_db -c "SELECT COUNT(*) AS movies FROM movies;"
 docker compose exec postgres psql -U postgres -d movie_rating_db -c "SELECT COUNT(*) AS ratings FROM ratings;"
 ```
 
-### Stop and Cleanup
-
-- `docker compose down` stops and removes the containers while **preserving** the `movie_rating_postgres_data` named volume (your Docker database records stay intact for future runs).
-- `docker compose down -v` stops the containers **and permanently deletes** the `movie_rating_postgres_data` named volume. Only use `-v` when you intentionally want a clean slate.
+### Safe Shutdown (Preserves Data Volumes)
 
 ```bash
-# Safe shutdown (preserves Docker PostgreSQL data volume)
+# Stop containers while preserving movie_rating_postgres_data and airflow_postgres_data
 docker compose down
-
-# Destructive cleanup (deletes the isolated Docker PostgreSQL volume — use with caution)
-# docker compose down -v
 ```
+
+---
 
 ## Apache Airflow Orchestration
 
-Apache Airflow (`apache/airflow:2.10.4-python3.12` with `LocalExecutor`) orchestrates the existing ETL pipeline stages while keeping standalone execution (`python src/main.py`) fully intact.
-
-### How the DAG Works
-
-- **DAG ID**: `movie_rating_pipeline` ([dags/movie_rating_pipeline_dag.py](dags/movie_rating_pipeline_dag.py))
-- **Task Dependency Graph**:
-  `extract >> pre_validate >> transform >> post_validate >> load`
-- **No Duplicated Business Logic**: Each task calls stage wrappers in `src/pipeline_tasks.py` that delegate directly to `src/extract.py`, `src/data_quality.py`, `src/transform.py`, and `src/load.py`.
-- **Shared File Staging (No Large XComs)**: Intermediate DataFrames are written per run to `./staging/<run_id>/` so Airflow XCom only stores small metadata dictionaries and file paths.
-- **Schedule & Retries**: Scheduled daily at `02:00 UTC` (`0 2 * * *`) with `catchup=False`, `max_active_runs=1`, `retries=2` (exponential backoff starting at 1 minute), and `on_failure_callback` exporting `reports/pipeline_execution_report.json`.
-- **Metadata Isolation**: Airflow stores its own metadata in a dedicated `airflow-postgres` container (`airflow_postgres_data` volume, internal network only), completely isolated from `movie_rating_postgres` (`movie_rating_postgres_data` volume).
-
-### Starting Airflow & Accessing the UI (Windows Git Bash)
+Apache Airflow (`apache/airflow:2.10.4-python3.12` with `LocalExecutor`) schedules and monitors the five pipeline stages (`extract >> pre_validate >> transform >> post_validate >> load`) daily at `02:00 UTC` (`0 2 * * *`) with `catchup=False`, `max_active_runs=1`, and `retries=2` (exponential backoff).
 
 ```bash
-# 1. Start PostgreSQL + Airflow services (preserves existing volumes)
-docker compose up -d airflow-webserver airflow-scheduler
+# 1. Start PostgreSQL + Airflow webserver and scheduler
+docker compose up -d postgres airflow-webserver airflow-scheduler
 
-# 2. Check container health
+# 2. Check container health and webserver status
 docker compose ps -a
 curl -s http://localhost:8080/health
-```
 
-Open **http://localhost:8080** in your browser and sign in with your configured `AIRFLOW_ADMIN_USER` / `AIRFLOW_ADMIN_PASSWORD` (default local dev credentials: `airflow` / `airflow`).
-
-### Triggering the DAG & Inspecting Logs (Windows Git Bash)
-
-```bash
-# Verify the DAG loaded with zero import errors
+# 3. Verify DAG parsing (0 import errors)
 docker compose exec airflow-scheduler airflow dags list-import-errors
 docker compose exec airflow-scheduler airflow dags list
 
-# Unpause and trigger a manual run
+# 4. Unpause and trigger a manual DAG run
 docker compose exec airflow-scheduler airflow dags unpause movie_rating_pipeline
 docker compose exec airflow-scheduler airflow dags trigger movie_rating_pipeline
 
-# Check run and task states
+# 5. Inspect run and task states
 docker compose exec airflow-scheduler airflow dags list-runs -d movie_rating_pipeline
-```
 
-To inspect task logs:
-- **Airflow UI**: Open `movie_rating_pipeline` → click a run in **Grid** view → select any task (`extract`, `pre_validate`, `transform`, `post_validate`, `load`) → click **Log**.
-- **CLI**: `docker compose logs -f airflow-scheduler` or inspect `./reports/data_quality_report.json` and `./reports/pipeline_execution_report.json`.
-
-### Stopping Airflow Safely
-
-```bash
-# Stop all containers while preserving both movie_rating_postgres_data and airflow_postgres_data
+# 6. Stop containers safely while preserving all Docker volumes
 docker compose down
 ```
 
-> **Warning:** Never run `docker compose down -v` unless you intend to delete your isolated Docker databases and Airflow metadata volumes.
+- **Airflow Web UI**: Open **http://localhost:8080** (default local dev login: `airflow` / `airflow`, configurable via `AIRFLOW_ADMIN_USER` / `AIRFLOW_ADMIN_PASSWORD`).
+- **Task Logs**: In the UI, open `movie_rating_pipeline` → **Grid** view → click a task → **Log**, or stream via `docker compose logs -f airflow-scheduler`.
+
+---
+
+## SQL Analytics
+
+Six analytical queries are provided in [`sql/analysis.sql`](sql/analysis.sql):
+1. Top 10 highest-rated movies (minimum 50 ratings)
+2. Top 10 most-rated movies
+3. Average rating by genre (`STRING_TO_ARRAY` + `UNNEST`)
+4. Total ratings submitted per user
+5. Overall average movie rating
+6. Top 10 most active users
+
+Run them against the Docker PostgreSQL container from Git Bash (replace `postgres` and `movie_rating_db` with your configured `DB_USER` and `DB_NAME` from `.env` if customized):
+
+```bash
+docker compose exec -T postgres psql -U postgres -d movie_rating_db < sql/analysis.sql
+```
+
+---
+
+## Data Quality & Observability
+
+- **Data Quality Report (`reports/data_quality_report.json`)**: Records rule-by-rule `PASS`/`WARN`/`FAIL` outcomes, missing counts, duplicate counts, and stage counts (`extracted`, `invalid`, `transformed`, `inserted`, `db_total`).
+- **Execution Report (`reports/pipeline_execution_report.json`)**: Records run status (`SUCCESS`/`FAILED`), UTC start/end timestamps, `time.perf_counter()` step and total durations, `inserted` vs. `skipped` counts, retry attempts, and sanitized failure metadata (`failed_step`, `error_category`, `error_message`).
+- **Transient DB Retries**: `src/load.py` retries only genuine transient database connectivity/pool errors (up to 3 attempts with exponential backoff), rolling back each failed transaction before retrying. Permanent SQL/integrity errors fail immediately.
+
+---
+
+## Incremental Loading Strategy
+
+The current pipeline performs **full-file CSV extraction and transactional staging with idempotent deduplication**. Incremental loading is **not yet implemented** in code; a complete architectural design proposal (high-watermark tracking on `rating_timestamp`, sliding lookback windows for late-arriving records, current schema limitations, and future schema changes requiring approval) is documented in [docs/incremental_loading_strategy.md](docs/incremental_loading_strategy.md).
+
+---
 
 ## Automated Testing
 
-Run the isolated `pytest` suite (uses mocked database connections and never touches live PostgreSQL):
+The `pytest` suite uses mocked SQLAlchemy connections and blocks live `psycopg2.connect` and `.env` loading via [`tests/conftest.py`](tests/conftest.py), so tests never touch your local PostgreSQL database.
 
 ```bash
 pip install -r requirements-dev.txt
-pytest
+python -m pytest -v
 ```
+
+Current test suite: **77 tests passing** across configuration/credential safety, extraction, transformation, data quality, loading/retries/idempotency, observability, Docker configuration, Airflow DAG orchestration, and GitHub Actions CI configuration.
+
+---
 
 ## CI/CD with GitHub Actions
 
-The workflow at [.github/workflows/ci.yml](.github/workflows/ci.yml) automatically validates code quality, automated tests, and Docker Compose configuration on GitHub-hosted `ubuntu-latest` runners using Python `3.14`.
-
-### Triggers
-
-- **Push** to `master`
-- **Pull requests** targeting `master`
-- **Manual trigger** (`workflow_dispatch`) from the GitHub Actions UI
-
-### Automated Validation Steps
-
-1. Checks out the repository and sets up Python `3.14` with `pip` dependency caching.
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on `push` to `master`, `pull_request` targeting `master`, and manual `workflow_dispatch`:
+1. Sets up Python `3.14` on `ubuntu-latest` with `pip` caching.
 2. Installs `requirements.txt` and `requirements-dev.txt`.
-3. Checks Python syntax across `src/`, `dags/`, and `tests/` (`python -m compileall -q src dags tests`).
-4. Runs the complete isolated test suite (`python -m pytest -v`) with mocked database connections (no PostgreSQL credentials needed).
-5. Validates `docker-compose.yml` (`docker compose config --quiet`) using a temporary copy of placeholder `.env.example` values (removed immediately via `trap`, with no containers started, no volumes touched, and no workflow artifacts uploaded).
+3. Runs `python -m compileall -q src dags tests` and `python -m pytest -v`.
+4. Validates `docker-compose.yml` via `docker compose config --quiet` using a temporary copy of `.env.example` (cleaned up immediately via `trap`, with no containers started and no artifacts uploaded).
 
-### Inspecting Workflow Results on GitHub
+To inspect results on GitHub, open the repository's **Actions** tab → **Movie Rating Data Pipeline CI**.
 
-1. Open your repository on GitHub and click the **Actions** tab.
-2. Select **Movie Rating Data Pipeline CI** in the left sidebar.
-3. Click any run to inspect the **Test & Validate Configuration** job logs, or trigger a run manually via **Run workflow**.
+---
 
-## Logging
+## Troubleshooting
 
-Pipeline execution details are recorded in:
+- **Local PostgreSQL port conflict (`5432`)**: Docker maps PostgreSQL to host port `5433` (`DOCKER_DB_PORT`) specifically so your local Windows PostgreSQL on `5432` can run at the same time without conflicts.
+- **`DB_PASSWORD` / missing `.env` error in Docker Compose**: Ensure `.env` exists in the project root (`[ -f .env ] || cp .env.example .env`) and `DB_PASSWORD` is set.
+- **Airflow DAG shows as paused in UI**: Unpause via the UI toggle or run `docker compose exec airflow-scheduler airflow dags unpause movie_rating_pipeline`.
+- **Git Bash path issues when running `docker compose exec`**: Prefix commands with `MSYS_NO_PATHCONV=1` if Git Bash rewrites container paths (for example, `MSYS_NO_PATHCONV=1 docker compose exec ...`).
 
-```text
-logs/pipeline.log
-```
-
-The logs include timestamps, execution steps, record counts, and errors.
-
-## Testing and Validation
-
-The following checks have been verified:
-
-- **Automated Test Suite (`pytest`)**: 77 tests covering config/credential safety, CSV extraction, transformation rules, data quality validation, mocked database loading/retries/idempotency, execution observability reporting, Docker configuration, Airflow DAG orchestration, and GitHub Actions CI workflow configuration.
-- **GitHub Actions CI**: Validated `.github/workflows/ci.yml` syntax, triggers (`push`/`pull_request` on `master`, `workflow_dispatch`), `python -m pytest -v`, and `docker compose config --quiet`.
-- **Data Quality & Observability Reports**: Pre- and post-transformation checks pass on the MovieLens dataset (`9,742` movies, `100,836` ratings, `0` warnings, `0` errors) and export `reports/data_quality_report.json` and `reports/pipeline_execution_report.json`.
-- **Local PostgreSQL Pipeline**: Initial load and sequential rerun verified against local PostgreSQL (`9,742` movies, `100,836` ratings, `0` duplicates on rerun) and SQL analytical queries executed.
-- **Dockerized Pipeline & Rerun**:
-  - Initial `docker compose up --build` run extracted, validated (`PASS`), and loaded `9,742` movies and `100,836` ratings into the isolated `movie_rating_postgres` container (`movie_rating_postgres_data` volume).
-  - Subsequent `docker compose run --rm pipeline` rerun reported `0` movies inserted, `0` ratings inserted, `9,742` total movies, `100,836` total ratings, `Data Quality: PASS`, `0` warnings, and `0` errors.
-- **Apache Airflow Orchestration**:
-  - Verified `movie_rating_pipeline` DAG parsing (`0` import errors), Airflow webserver health (`http://localhost:8080/health`), and end-to-end scheduled + manual runs (`scheduled__2026-12-03T02:00:00+00:00` and `manual__2026-12-04T06:16:26+00:00`) completing all 5 tasks with `0` duplicates on rerun.
+---
 
 ## Future Enhancements
 
-- Build a dashboard using Power BI.
+- Implement high-watermark incremental loading with a dedicated `etl_watermarks` table and `ratings` indexes (subject to schema approval; see [docs/incremental_loading_strategy.md](docs/incremental_loading_strategy.md)).
+- Build an analytics dashboard (e.g., Power BI or Metabase) connected to PostgreSQL.
+- Add automated linting/formatting checks (`ruff`) to the CI workflow.
+
+---
 
 ## Author
 
-Data Engineering Project – Movie Rating Data Pipeline
+Tarun Reyyi — Data Engineering Project (`Movie Rating Data Pipeline`)
