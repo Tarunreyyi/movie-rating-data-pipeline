@@ -123,9 +123,12 @@ def test_load_data_executes_staging_and_deduplication_sql(
 
     assert summary == {
         "movies_inserted": 3,
+        "movies_skipped": 0,
         "ratings_inserted": 3,
+        "ratings_skipped": 0,
         "total_movies": 3,
         "total_ratings": 3,
+        "load_attempts": 1,
     }
     assert mock_to_sql.call_count == 2
     assert mock_to_sql.call_args_list[0].kwargs["name"] == "staging_movies"
@@ -171,9 +174,12 @@ def test_load_data_empty_dataframes_skips_to_sql(
     mock_to_sql.assert_not_called()
     assert summary == {
         "movies_inserted": 0,
+        "movies_skipped": 0,
         "ratings_inserted": 0,
+        "ratings_skipped": 0,
         "total_movies": 0,
         "total_ratings": 0,
+        "load_attempts": 1,
     }
 
 
@@ -230,21 +236,30 @@ def test_load_data_sequential_rerun_idempotency(
 
     assert first_run == {
         "movies_inserted": 3,
+        "movies_skipped": 0,
         "ratings_inserted": 3,
+        "ratings_skipped": 0,
         "total_movies": 3,
         "total_ratings": 3,
+        "load_attempts": 1,
     }
     assert second_run == {
         "movies_inserted": 0,
+        "movies_skipped": 3,
         "ratings_inserted": 0,
+        "ratings_skipped": 3,
         "total_movies": 3,
         "total_ratings": 3,
+        "load_attempts": 1,
     }
     assert third_run == {
         "movies_inserted": 1,
+        "movies_skipped": 1,
         "ratings_inserted": 1,
+        "ratings_skipped": 1,
         "total_movies": 4,
         "total_ratings": 4,
+        "load_attempts": 1,
     }
 
 

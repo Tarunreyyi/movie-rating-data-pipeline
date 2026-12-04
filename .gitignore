@@ -11,5 +11,8 @@ __pycache__/
 # Log files
 logs/*.log
 
-# Generated data quality reports
+# Generated data quality and execution reports
 reports/*.json
+
+# Intermediate orchestration staging files
+staging/

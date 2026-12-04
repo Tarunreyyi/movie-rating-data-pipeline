@@ -71,12 +71,16 @@ class PipelineConfig:
     log_file: Path = BASE_DIR / "logs" / "pipeline.log"
     reports_dir: Path = BASE_DIR / "reports"
     quality_report_file: Path = BASE_DIR / "reports" / "data_quality_report.json"
+    execution_report_file: Path = BASE_DIR / "reports" / "pipeline_execution_report.json"
     min_rating: float = 0.5
     max_rating: float = 5.0
     default_genres: str = "(no genres listed)"
     load_chunk_size: int = 1000
     min_movies_count: int = 1
     min_ratings_count: int = 1
+    db_retry_max_attempts: int = 3
+    db_retry_base_delay_seconds: float = 1.0
+    db_retry_max_delay_seconds: float = 8.0
 
 
 DEFAULT_PIPELINE_CONFIG = PipelineConfig()

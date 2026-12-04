@@ -26,8 +26,11 @@ htmlcov/
 # Runtime outputs (mounted at runtime via docker-compose)
 logs/
 reports/
+staging/
 
-# Development and test files not needed in production runtime image
+# Development, orchestration, and test files not needed in standalone pipeline image
+dags/
+docs/
 tests/
 pytest.ini
 requirements-dev.txt

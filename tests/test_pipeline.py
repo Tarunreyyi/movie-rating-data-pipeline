@@ -20,6 +20,7 @@ def test_run_pipeline_end_to_end_with_dirty_data_and_rerun(tmp_path: Path) -> No
     ratings_csv = tmp_path / "ratings.csv"
     log_file = tmp_path / "logs" / "pipeline.log"
     report_file = tmp_path / "reports" / "data_quality_report.json"
+    exec_report_file = tmp_path / "reports" / "pipeline_execution_report.json"
 
     # 4 extracted movies -> 1 invalid (empty title) -> 3 valid
     pd.DataFrame(
@@ -45,6 +46,7 @@ def test_run_pipeline_end_to_end_with_dirty_data_and_rerun(tmp_path: Path) -> No
         ratings_file=ratings_csv,
         log_file=log_file,
         quality_report_file=report_file,
+        execution_report_file=exec_report_file,
     )
     stateful_engine = _build_stateful_load_engine()
 
@@ -82,9 +84,12 @@ def test_run_pipeline_end_to_end_with_dirty_data_and_rerun(tmp_path: Path) -> No
     assert report_payload["stage_counts"]["ratings"]["db_total"] == 3
 
     assert run_2["movies_inserted"] == 0
+    assert run_2["movies_skipped"] == 3
     assert run_2["ratings_inserted"] == 0
+    assert run_2["ratings_skipped"] == 3
     assert run_2["total_movies"] == 3
     assert run_2["total_ratings"] == 3
+    assert exec_report_file.exists()
 
 
 def test_run_pipeline_stops_on_blocking_data_quality_error(tmp_path: Path) -> None:
@@ -101,6 +106,7 @@ def test_run_pipeline_stops_on_blocking_data_quality_error(tmp_path: Path) -> No
         ratings_file=ratings_csv,
         log_file=tmp_path / "pipeline.log",
         quality_report_file=tmp_path / "reports" / "dq.json",
+        execution_report_file=tmp_path / "reports" / "exec.json",
     )
 
     with pytest.raises(DataQualityError, match="Missing required columns"):
@@ -114,6 +120,7 @@ def test_run_pipeline_missing_source_file_raises(tmp_path: Path) -> None:
         ratings_file=tmp_path / "missing_ratings.csv",
         log_file=tmp_path / "pipeline.log",
         quality_report_file=tmp_path / "reports" / "dq.json",
+        execution_report_file=tmp_path / "reports" / "exec.json",
     )
 
     with pytest.raises(FileNotFoundError):
