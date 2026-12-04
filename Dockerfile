@@ -7,8 +7,8 @@ WORKDIR /app
 
 # Install Python dependencies first for better layer caching
 COPY requirements.txt .
-RUN pip install --no-cache-dir --upgrade pip \
-    && pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --upgrade pip --timeout 120 --retries 10 \
+    && pip install --no-cache-dir -r requirements.txt --timeout 120 --retries 10
 
 # Copy only required application code, SQL DDL, and source CSV data
 COPY src/ ./src/
