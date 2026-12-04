@@ -180,8 +180,8 @@ Containerizing the pipeline lets you run both the Python ETL job and an isolated
 
 ### How Your Local Database Stays Untouched
 
-- **Isolated Volume**: Docker stores its database files in a dedicated named volume (`movie_rating_postgres_data`), completely separate from your local PostgreSQL data directory.
-- **Separate Host Port**: The Docker PostgreSQL service maps host port `5433` (configurable via `DOCKER_DB_PORT`) to container port `5432`, so it does not conflict with local PostgreSQL on `5432`.
+- **Isolated Volume**: Docker stores its database files in a dedicated named volume (`movie_rating_postgres_data`), completely separate from your local Windows PostgreSQL data directory.
+- **Separate Host Port**: The Docker PostgreSQL service maps host port `5433` (configurable via `DOCKER_DB_PORT`) to container port `5432`, so your local PostgreSQL instance on `localhost:5432` remains completely independent.
 - **No Baked Secrets**: `.dockerignore` excludes `.env`. Credentials are injected only at container runtime via `env_file: .env`, while `DB_HOST` is overridden inside the container network to `postgres`.
 - **Automatic Schema Initialization**: On first boot of the fresh Docker volume, `./sql/create_tables.sql` is mounted read-only into `/docker-entrypoint-initdb.d/01_create_tables.sql` to create `movies` and `ratings`.
 
@@ -195,6 +195,9 @@ Containerizing the pipeline lets you run both the Python ETL job and an isolated
 ```bash
 # Build the pipeline image and start PostgreSQL + ETL pipeline
 docker compose up --build
+
+# Or run detached in the background:
+docker compose up -d --build
 ```
 
 Docker waits until the `postgres` healthcheck (`pg_isready`) reports healthy before starting `pipeline`. Logs and the JSON data-quality report are written directly to `./logs/pipeline.log` and `./reports/data_quality_report.json`.
@@ -202,21 +205,28 @@ Docker waits until the `postgres` healthcheck (`pg_isready`) reports healthy bef
 ### Verify Rerun Idempotency & Data
 
 ```bash
-# Re-run the pipeline container against the same Docker volume (should insert 0 duplicates)
+# Check container health and the isolated Docker volume
+docker compose ps -a
+docker volume ls
+
+# Re-run the pipeline container against the same Docker volume (inserts 0 duplicates)
 docker compose run --rm pipeline
 
-# Inspect row counts inside the Docker PostgreSQL container
+# Inspect row counts inside the Docker PostgreSQL container (replace user/db if customized in .env)
 docker compose exec postgres psql -U postgres -d movie_rating_db -c "SELECT COUNT(*) AS movies FROM movies;"
 docker compose exec postgres psql -U postgres -d movie_rating_db -c "SELECT COUNT(*) AS ratings FROM ratings;"
 ```
 
 ### Stop and Cleanup
 
+- `docker compose down` stops and removes the containers while **preserving** the `movie_rating_postgres_data` named volume (your Docker database records stay intact for future runs).
+- `docker compose down -v` stops the containers **and permanently deletes** the `movie_rating_postgres_data` named volume. Only use `-v` when you intentionally want a clean slate.
+
 ```bash
-# Stop containers while keeping the Docker PostgreSQL volume intact
+# Safe shutdown (preserves Docker PostgreSQL data volume)
 docker compose down
 
-# WARNING: Only run with -v if you explicitly want to delete the isolated Docker database volume
+# Destructive cleanup (deletes the isolated Docker PostgreSQL volume — use with caution)
 # docker compose down -v
 ```
 
@@ -241,15 +251,14 @@ The logs include timestamps, execution steps, record counts, and errors.
 
 ## Testing and Validation
 
-The following checks have been performed:
+The following checks have been verified:
 
-- CSV extraction successful.
-- Data transformation successful.
-- PostgreSQL connection successful.
-- Initial data loading successful.
-- Sequential rerun tested without inserting duplicate records.
-- SQL analytical queries executed.
-- Database record counts verified.
+- **Automated Test Suite (`pytest`)**: 57 tests covering config/credential safety, CSV extraction, transformation rules, data quality validation, mocked database loading/idempotency, and Docker configuration.
+- **Data Quality Validation**: Pre- and post-transformation checks pass on the MovieLens dataset (`9,742` movies, `100,836` ratings, `0` warnings, `0` errors) and export aggregate metrics to `reports/data_quality_report.json`.
+- **Local PostgreSQL Pipeline**: Initial load and sequential rerun verified against local PostgreSQL (`9,742` movies, `100,836` ratings, `0` duplicates on rerun) and SQL analytical queries executed.
+- **Dockerized Pipeline & Rerun**:
+  - Initial `docker compose up --build` run extracted, validated (`PASS`), and loaded `9,742` movies and `100,836` ratings into the isolated `movie_rating_postgres` container (`movie_rating_postgres_data` volume).
+  - Subsequent `docker compose run --rm pipeline` rerun reported `0` movies inserted, `0` ratings inserted, `9,742` total movies, `100,836` total ratings, `Data Quality: PASS`, `0` warnings, and `0` errors.
 
 ## Future Enhancements
 
