@@ -1,5 +1,7 @@
 # Movie Rating Data Pipeline
 
+[![Movie Rating Data Pipeline CI](https://github.com/Tarunreyyi/movie-rating-data-pipeline/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/Tarunreyyi/movie-rating-data-pipeline/actions/workflows/ci.yml)
+
 ## Project Overview
 
 This project is an end-to-end data engineering pipeline built using Python and PostgreSQL.
@@ -19,7 +21,7 @@ The project also includes SQL analytical queries to generate insights about movi
 - Pytest
 - Docker & Docker Compose
 - Apache Airflow (2.10.4 on Python 3.12)
-- Git
+- Git & GitHub Actions
 
 ## Dataset
 
@@ -34,6 +36,10 @@ Source: [MovieLens Latest Small Dataset](https://grouplens.org/datasets/movielen
 
 ```text
 movie-rating-data-pipeline/
+│
+├── .github/
+│   └── workflows/
+│       └── ci.yml
 │
 ├── data/
 │   ├── movies.csv
@@ -61,6 +67,7 @@ movie-rating-data-pipeline/
 ├── tests/
 │   ├── conftest.py
 │   ├── test_airflow_dag.py
+│   ├── test_ci_workflow.py
 │   ├── test_config.py
 │   ├── test_data_quality.py
 │   ├── test_docker_config.py
@@ -307,6 +314,30 @@ pip install -r requirements-dev.txt
 pytest
 ```
 
+## CI/CD with GitHub Actions
+
+The workflow at [.github/workflows/ci.yml](.github/workflows/ci.yml) automatically validates code quality, automated tests, and Docker Compose configuration on GitHub-hosted `ubuntu-latest` runners using Python `3.14`.
+
+### Triggers
+
+- **Push** to `master`
+- **Pull requests** targeting `master`
+- **Manual trigger** (`workflow_dispatch`) from the GitHub Actions UI
+
+### Automated Validation Steps
+
+1. Checks out the repository and sets up Python `3.14` with `pip` dependency caching.
+2. Installs `requirements.txt` and `requirements-dev.txt`.
+3. Checks Python syntax across `src/`, `dags/`, and `tests/` (`python -m compileall -q src dags tests`).
+4. Runs the complete isolated test suite (`python -m pytest -v`) with mocked database connections (no PostgreSQL credentials needed).
+5. Validates `docker-compose.yml` (`docker compose config --quiet`) using a temporary copy of placeholder `.env.example` values (removed immediately via `trap`, with no containers started, no volumes touched, and no workflow artifacts uploaded).
+
+### Inspecting Workflow Results on GitHub
+
+1. Open your repository on GitHub and click the **Actions** tab.
+2. Select **Movie Rating Data Pipeline CI** in the left sidebar.
+3. Click any run to inspect the **Test & Validate Configuration** job logs, or trigger a run manually via **Run workflow**.
+
 ## Logging
 
 Pipeline execution details are recorded in:
@@ -321,7 +352,8 @@ The logs include timestamps, execution steps, record counts, and errors.
 
 The following checks have been verified:
 
-- **Automated Test Suite (`pytest`)**: 75 tests covering config/credential safety, CSV extraction, transformation rules, data quality validation, mocked database loading/retries/idempotency, execution observability reporting, Docker configuration, and Airflow DAG orchestration.
+- **Automated Test Suite (`pytest`)**: 77 tests covering config/credential safety, CSV extraction, transformation rules, data quality validation, mocked database loading/retries/idempotency, execution observability reporting, Docker configuration, Airflow DAG orchestration, and GitHub Actions CI workflow configuration.
+- **GitHub Actions CI**: Validated `.github/workflows/ci.yml` syntax, triggers (`push`/`pull_request` on `master`, `workflow_dispatch`), `python -m pytest -v`, and `docker compose config --quiet`.
 - **Data Quality & Observability Reports**: Pre- and post-transformation checks pass on the MovieLens dataset (`9,742` movies, `100,836` ratings, `0` warnings, `0` errors) and export `reports/data_quality_report.json` and `reports/pipeline_execution_report.json`.
 - **Local PostgreSQL Pipeline**: Initial load and sequential rerun verified against local PostgreSQL (`9,742` movies, `100,836` ratings, `0` duplicates on rerun) and SQL analytical queries executed.
 - **Dockerized Pipeline & Rerun**:
@@ -332,7 +364,6 @@ The following checks have been verified:
 
 ## Future Enhancements
 
-- Automate testing and code quality checks with GitHub Actions CI/CD.
 - Build a dashboard using Power BI.
 
 ## Author
